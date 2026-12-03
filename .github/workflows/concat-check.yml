@@ -1,0 +1,53 @@
+name: concat-check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/concat-check.yml"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config clang libclang-dev cmake \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev \
+            libfontconfig1-dev python3-pip unzip curl xz-utils
+
+      - name: Build FFmpeg 8.0.1 from source
+        run: |
+          cd /tmp
+          curl -L -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
+          tar --no-same-owner -xf ffmpeg.tar.xz
+          cd ffmpeg-8.0.1
+          ./configure --prefix=$HOME/ffmpeg8 --enable-shared --disable-static \
+            --disable-programs --disable-doc --disable-x86asm --enable-pic
+          make -j4
+          make install
+          PKG_CONFIG_PATH=$HOME/ffmpeg8/lib/pkgconfig pkg-config --modversion libavcodec
+
+      - name: Prepare local ONNX Runtime library
+        run: |
+          pip3 download onnxruntime --no-deps -d /tmp/ort-dl --break-system-packages || pip3 download onnxruntime --no-deps -d /tmp/ort-dl
+          mkdir -p /tmp/ort-wheel $HOME/ort-lib
+          python3 -m zipfile -e /tmp/ort-dl/*.whl /tmp/ort-wheel/
+          cp /tmp/ort-wheel/onnxruntime/capi/libonnxruntime.so.* $HOME/ort-lib/libonnxruntime.so
+          cp /tmp/ort-wheel/onnxruntime/capi/libonnxruntime_providers_shared.so $HOME/ort-lib/ || true
+          ls -lh $HOME/ort-lib/
+
+      - name: cargo check -p concat
+        env:
+          ORT_PREFER_DYNAMIC_LINK: "1"
+          CARGO_BUILD_JOBS: "1"
+        run: |
+          export PKG_CONFIG_PATH=$HOME/ffmpeg8/lib/pkgconfig
+          export ORT_LIB_LOCATION=$HOME/ort-lib
+          cd src
+          cargo check -p concat -j1
